@@ -1,0 +1,16 @@
+services:
+  iptv-org-manager:
+    image: markflaisz/iptv-org-manager:dev
+    container_name: iptv-org-manager
+    environment:
+      - TZ=Europe/Budapest
+    # - OVERRIDE_HOST_IP: "127.0.0.1"
+    ports:
+      - '9898:9898'
+    network_mode: bridge
+    volumes:
+      - data:/data
+    restart: unless-stopped
+volumes:
+  data:
+    name: iptv-org-manager
