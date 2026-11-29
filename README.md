@@ -53,54 +53,9 @@ szűrve) – így a fájl kicsi marad, és a lejátszó is gyorsan tud illeszten
 └──────────────────────────────────────────────────────────────┘
 ```
 
-Tervezési elvek:
-- **Separated concerns**: `routes/` (HTTP), `services/` (adathozás + összetett logika),
-  `db/` (SQLite adatelérés), `utils/` (közös segédek).
-- **Concurrency-limit** a stream-validáláshoz (`STREAM_VALIDATE_CONCURRENCY`, alap 8) és
-  időtúllépés (`STREAM_VALIDATE_TIMEOUT_MS`, alap 8 s).
-- **Streamelve egyesített EPG** – 100+ MB-os ország-EPG-k nem terhelik meg a memóriát.
-- **Authentikáció-mentes** most, de a route-réteg miatt utólag egy middleware könnyen rakható
-  az API elé.
-- A validálás a konténer hálózatáról történik; geolockolt streamek a konténer nézőpontjából
-  nem érhetőek el (ez nem külön kezelendő).
-
 ## Telepítés és futtatás
 
-### 1. Image építése (multi-arch: amd64 + arm64)
-
-Kulcs: első alkalommal hozz létre egy buildx-buildert:
-
-```bash
-docker buildx create --name multiarch --use
-```
-
-Aztán építs (egyszerre mindkét architektúrára):
-
-```bash
-docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  -t <felhasználó>/iptv-manager:latest \
-  --push .
-```
-
-Ha csak a helyi gépre építenél (nem pusholsz registrybe):
-
-```bash
-docker buildx build --platform linux/arm64 -t iptv-manager:latest .
-```
-
-> Registrybe push nélkül nem tudsz két különböző architektúrájú image-et egyszerre
-> loadolni a helyi dockeren; ilyenkor válassz egy konkrét platformot.
-
-### 2. Futtatás docker-compose-zal
-
-```bash
-docker compose up -d
-```
-
-Alapesetben ez **`./data`** kötetre, **9898**-as portra és `PORT=9898` környezeti változóra épít.
-
-### 3. Futtatás egyetlen paranccsal
+## Futtatás docker-compose-zal
 
 ```bash
 docker run -d --name iptv-app \
@@ -110,15 +65,6 @@ docker run -d --name iptv-app \
   iptv-manager:latest
 ```
 
-### 4. Lokális fejlesztés (Docker nélkül)
-
-```bash
-npm install
-DATA_DIR=./data npm run dev      # backend :9898 + vite :5173
-# vagy éleshez hasonló build:
-DATA_DIR=./data npm run build && DATA_DIR=./data npm start
-```
-
 ## Konfiguráció
 
 A környezeti változókat a `docker-compose.yml`-ben vagy `docker run -e`-vel állíthatod:
@@ -126,7 +72,7 @@ A környezeti változókat a `docker-compose.yml`-ben vagy `docker run -e`-vel �
 | Változó | Alapértelmezés | Leírás |
 | --- | --- | --- |
 | `PORT` | `9898` | HTTP port (`EXPOSE 9898`-hoz igazítva) |
-| `HOST` | `0.0.0.0` | Bind cím (a kimeneti URL-ekhez nem használt; mindig minden interfészen hallgat) |
+| `HOST` | `0.0.0.0` | Figyelési cím; alapértelmezés szerint minden IPv4 interfész |
 | `DATA_DIR` | `/data` | Perzisztencia-könyvtár (volume) |
 | `OVERRIDE_HOST_IP` | – | Ha az automatikus IP-érzékelés nem jó, kézzel megadható |
 | `STREAM_VALIDATE_CONCURRENCY` | `8` | Párhuzamos stream-ellenőrzések |
@@ -147,9 +93,25 @@ A környezeti változókat a `docker-compose.yml`-ben vagy `docker run -e`-vel �
    (csak a valós időben elérhető streamek jelennek meg).
 3. **Szerkesztés** oldalon szerkesztheted a nevet, kérhetsz EPG ID javaslatokat (a legutóbb
    egyesített EPG-ből), vagy beírhatod kézzel az EPG ID-t (mentéskor ellenőrzött).
+   Az **EPG ellenőrzés** fül jelzi a megszűnt ID-ket és a műsoradat nélküli csatornákat.
+   A **Figyelmen kívül hagyás** gombbal mellőzött csatornák külön dobozba kerülnek,
+   és a következő generálásoknál nem számítanak EPG-hibának. A mellőzés tartósan
+   mentődik; az **Ellenőrzés visszaállítása** gombbal bármikor visszavonható.
+   Az **EPG ID-k automatikus hozzárendelése** gomb az egyértelmű névegyezéseket menti
+   a friss forráslistából; a bizonytalan találatokat kézzel kell kiválasztani.
+   Hozzárendelés után generáld újra az M3U-t és az EPG-t.
 4. **Beállítások** oldalon állíts be ütemezést, vagy nyomj **„Mindkettő generálása”** gombot.
 5. A lejátszóba illeszd a `http://<szerver-ip>:9898/iptv.m3u` és
    `http://<szerver-ip>:9898/epg.xml` URL-eket.
+
+Az automatikus és kézi EPG-generálás frissen tölti le a guide-listát és az országok EPG-it,
+majd ellenőrzi a mentett ID-ket. A mentett hozzárendelések csak kézi szerkesztéssel vagy a
+fenti gombbal változnak. Hibás ID vagy hiányzó műsoradat esetén a generálás figyelmeztetést
+ad; az elérhető csatornák műsorújságát továbbra is elkészíti. Sikeres M3U-generálás nem
+törli az EPG figyelmeztetéseit.
+
+Az ütemezett M3U-generálás az aktív kiválasztott csatornák országainak forráslistáját is
+frissíti, így a Csatornák oldali „Utolsó betöltés” dátuma és a Változások oldal naprakész.
 
 ## Hogyan működik a „Változások” fül?
 
@@ -157,6 +119,11 @@ Minden ország-betöltéskor az alkalmazás elmenti a forráslista **snapshotjá
 kulcs = `tvg-id` vagy URL). A következő betöltéskor összehasonlítja, és megmutatja az **új**
 csatornákat és a forrásból azóta **eltűnt** csatornákat. A „Betöltés / frissítés” gomb
 erővel újratölti a forrást.
+
+Az ütemezett M3U-generáláskor letöltött teljes országlisták ugyanebbe a változásnaplóba
+kerülnek, kézi betöltés nélkül. A Változások oldal az utolsó listaellenőrzés idejét és
+a forráslista csatornaszámát is mutatja, akkor is, ha nem történt változás. Az oldal
+30 másodpercenként és az ablakra visszatéréskor frissíti az adatokat.
 
 ## Fejlesztési megjegyzések
 

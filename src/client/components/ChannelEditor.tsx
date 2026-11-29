@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Lightbulb, Trash2 } from 'lucide-react';
+import { EyeOff, Lightbulb, RotateCcw, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import type { EpgIdSuggestion, SelectedChannel } from '../../shared/types';
 import { PROVIDER_ORDER } from './ChannelOrderEditor';
@@ -18,13 +18,17 @@ export default function ChannelEditor({
   ch,
   onSave,
   onRemove,
+  onEpgIgnoreChange,
+  epgActionPending = false,
 }: {
   ch: SelectedChannel;
   onSave: (
     id: number,
     patch: { url?: string; customName?: string; epgId?: string; logoOverride?: string },
   ) => void;
-  onRemove: (id: number) => void;
+  onRemove?: (id: number) => void;
+  onEpgIgnoreChange?: (id: number, ignored: boolean) => void;
+  epgActionPending?: boolean;
 }) {
   const [name, setName] = useState(ch.customName ?? ch.name);
   const [url, setUrl] = useState(ch.url);
@@ -91,6 +95,15 @@ export default function ChannelEditor({
 
   const hasUnsavedHint =
     epgId.trim() !== '' && epgId !== (ch.epgId ?? '');
+  const epgStatus = ch.epgStatus;
+  const epgMessages = {
+    ok: '',
+    ignored: 'Az EPG ellenőrzés ennél a csatornánál figyelmen kívül hagyva.',
+    missing: 'Hibás EPG ID: már nem található a friss forrásban. Válassz új azonosítót, vagy használd az automatikus hozzárendelés gombot.',
+    unconfigured: 'Nincs EPG ID beállítva, ezért ehhez a csatornához nem készül műsorújság.',
+    unknown: 'Ehhez az ID-hez nincs ellenőrzött EPG-forrás. Frissítsd az országot vagy generálj EPG-t.',
+    no_programmes: 'Az EPG ID megtalálható, de a beállított időablakban nincs hozzá műsoradat.',
+  };
 
   return (
     <div className={`chanitem edit${ch.active === 0 ? ' muted' : ''}`}>
@@ -119,9 +132,17 @@ export default function ChannelEditor({
           {ch.lastValidated ? new Date(ch.lastValidated).toLocaleString('hu-HU') : '—'}
           {ch.lastValid !== null && <> · {ch.lastValid === 1 ? 'élő ✔' : 'nem elérhető ✘'}</>}
         </div>
-        <button className="danger editor-delete" onClick={() => onRemove(ch.id)}>
-          <Trash2 size={14} /> Törlés
-        </button>
+        {onEpgIgnoreChange ? (
+          <button className="editor-delete" disabled={epgActionPending}
+            onClick={() => onEpgIgnoreChange(ch.id, !ch.epgIgnored)}>
+            {ch.epgIgnored ? <RotateCcw size={14} /> : <EyeOff size={14} />}
+            {ch.epgIgnored ? 'Ellenőrzés visszaállítása' : 'Figyelmen kívül hagyás'}
+          </button>
+        ) : onRemove && (
+          <button className="danger editor-delete" onClick={() => onRemove(ch.id)}>
+            <Trash2 size={14} /> Törlés
+          </button>
+        )}
       </div>
       <div className="channel-editor-fields">
 
@@ -168,6 +189,7 @@ export default function ChannelEditor({
             <input
               type="text"
               value={epgId}
+              aria-invalid={epgStatus?.state === 'missing'}
               placeholder={ch.tvgId ?? 'nincs'}
               onChange={(e) => setEpgId(e.target.value)}
               onBlur={() => {
@@ -180,6 +202,22 @@ export default function ChannelEditor({
             </button>
           </div>
         </label>
+
+        {epgStatus && epgStatus.state !== 'ok' && (
+          <div className={`hint${epgStatus.state === 'ignored' ? '' : ' warn'}`} role="status">
+            {epgMessages[epgStatus.state]}
+          </div>
+        )}
+        {epgStatus?.state === 'missing' && epgStatus.candidates.length > 0 && (
+          <div className="suggestions">
+            {epgStatus.candidates.map((candidate) => (
+              <button type="button" key={candidate} onClick={() => {
+                setEpgId(candidate);
+                onSave(ch.id, { epgId: candidate });
+              }}>{candidate}</button>
+            ))}
+          </div>
+        )}
 
         {showSug && suggestions && (
           <div className="suggestions">
@@ -202,7 +240,7 @@ export default function ChannelEditor({
         )}
         {hasUnsavedHint && (
           <div className="hint warn">
-            Mentéskor a szerver ellenőrzi, hogy az EPG ID létezik-e az egyesített EPG-ben.
+            Mentéskor a szerver ellenőrzi, hogy az EPG ID létezik-e a forrásban. Új ID mentése után generáld újra az M3U-t és az EPG-t.
           </div>
         )}
 

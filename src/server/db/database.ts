@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS selected_channels (
   vlc_opts       TEXT NOT NULL DEFAULT '[]',
   custom_name    TEXT,
   epg_id         TEXT,
+  epg_ignored    INTEGER NOT NULL DEFAULT 0,
   logo_override  TEXT,
   active         INTEGER NOT NULL DEFAULT 1,
   last_validated TEXT,
@@ -54,7 +55,8 @@ CREATE TABLE IF NOT EXISTS epg_inventory (
   id           TEXT PRIMARY KEY,
   country      TEXT NOT NULL,
   display_name TEXT,
-  icon         TEXT
+  icon         TEXT,
+  programme_count INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_epg_inventory_country ON epg_inventory(country);
 `;
@@ -72,7 +74,14 @@ export function openDatabase(dataDir: string, opts: OpenDatabaseOptions = {}): D
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
     db.exec(SCHEMA);
+    const epgColumns = db.prepare('PRAGMA table_info(epg_inventory)').all() as { name: string }[];
+    if (!epgColumns.some((column) => column.name === 'programme_count')) {
+      db.exec('ALTER TABLE epg_inventory ADD COLUMN programme_count INTEGER');
+    }
     const columns = db.prepare('PRAGMA table_info(selected_channels)').all() as { name: string }[];
+    if (!columns.some((column) => column.name === 'epg_ignored')) {
+      db.exec('ALTER TABLE selected_channels ADD COLUMN epg_ignored INTEGER NOT NULL DEFAULT 0');
+    }
     if (!columns.some((column) => column.name === 'sort_order')) {
       db.exec('ALTER TABLE selected_channels ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0');
       db.exec('UPDATE selected_channels SET sort_order = id WHERE sort_order = 0');

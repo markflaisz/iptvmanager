@@ -4,15 +4,17 @@ import type { AppConfig } from '../config';
 import { ensureDir } from '../config';
 import type { Db } from '../db/database';
 import { listSelected } from '../db/channelsRepo';
-import { getSettings, setLastSuccess, setLastError } from '../db/settingsRepo';
+import { getSettings, setLastSuccess, setGenerationError } from '../db/settingsRepo';
 import { validateStream } from './streamValidator';
 import { mapLimit } from '../utils/concurrency';
 import { logger } from '../utils/log';
-import { fetchGuides, guideMap, downloadEpgForCountry, mergeEpgs, saveInventory, type MergeResult } from './epgService';
+import { fetchGuides, guideMap, downloadEpgForCountry, mergeEpgs, inventoryWithProgrammeCounts } from './epgService';
+import { replaceEpgInventoryForCountries } from '../db/epgRepo';
+import { checkChannelEpg } from './epgResolution';
 import { recoverInactiveStreams } from './maintenance';
 import { scrapeOnlineStreams } from './onlineStreamScraper';
 import { listOnlineStreamChannels, listOnlineStreamSources, saveOnlineStreamChannels } from './onlineStreamSource';
-import type { GenerateSummary } from '../../shared/types';
+import type { GenerateSummary, EpgGenerationResult } from '../../shared/types';
 import { writeFileAtomically } from '../utils/files';
 
 
@@ -133,12 +135,12 @@ async function generateM3UImpl(db: Db, config: AppConfig): Promise<M3uResult> {
     writeFileAtomically(outPath, lines.join(''));
     logger.info(`M3U kész: ${validCount} csatorna, ${skipped.length} kihagyva`);
     setLastSuccess(db, 'm3u', new Date().toISOString());
-    setLastError(db, null);
+    setGenerationError(db, 'm3u', null);
     return { ok: true, channelCount: validCount, skipped };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error('M3U generálás hibája', { message });
-    setLastError(db, `M3U: ${message}`);
+    setGenerationError(db, 'm3u', `M3U: ${message}`);
     return { ok: false, channelCount: 0, skipped };
   }
 }
@@ -152,18 +154,14 @@ export async function generateM3U(db: Db, config: AppConfig): Promise<M3uResult>
   }
 }
 
-export interface EpgResult {
-  ok: boolean;
-  countries: string[];
-  skippedCountries: { code: string; reason: string }[];
-}
+export type EpgResult = EpgGenerationResult;
 
 async function generateEPGImpl(db: Db, config: AppConfig): Promise<EpgResult> {
+  const failed = (message: string, skippedCountries: EpgResult['skippedCountries'] = []): EpgResult => {
+    setGenerationError(db, 'epg', `EPG: ${message}`);
+    return { ok: false, countries: [], skippedCountries, issues: [], warnings: [message] };
+  };
   try {
-        
-    
-    
-    
     const channels = listSelected(db, true);
     const countryCodes = [...new Set(channels.map((c) => c.country.toLowerCase()))].sort();
     const allowedIds: Set<string> = new Set(
@@ -175,20 +173,13 @@ async function generateEPGImpl(db: Db, config: AppConfig): Promise<EpgResult> {
 
     if (countryCodes.length === 0) {
       const message = 'Nincs kiválasztott csatorna, így nincs ország-EPG sem';
-      setLastError(db, `EPG: ${message}`);
-      return { ok: false, countries: [], skippedCountries: [] };
+      return failed(message);
     }
 
-    
-    
-    
-    
-    
-    const noEpgIds = allowedIds.size === 0;
-
-    const guides = await fetchGuides(config, db);
+    const guides = await fetchGuides(config, db, true);
     const guideByCode = guideMap(guides, countryCodes);
     const skippedCountries: EpgResult['skippedCountries'] = [];
+    const warnings: string[] = [];
 
     const sources: { countryCode: string; filePath: string }[] = [];
     for (const code of countryCodes) {
@@ -198,10 +189,14 @@ async function generateEPGImpl(db: Db, config: AppConfig): Promise<EpgResult> {
         continue;
       }
       try {
+        const countrySources: typeof sources = [];
         for (const guide of countryGuides) {
           const dl = await downloadEpgForCountry(config, guide, true);
-          sources.push({ countryCode: code.toUpperCase(), filePath: dl.filePath });
+          countrySources.push({ countryCode: code.toUpperCase(), filePath: dl.filePath });
+          if (!dl.fresh) warnings.push(`${code.toUpperCase()}: az EPG letöltése sikertelen, korábbi műsorújságot használunk`);
         }
+        // Do not replace a country's index with only part of its guides.
+        sources.push(...countrySources);
       } catch (err) {
         skippedCountries.push({
           code,
@@ -212,48 +207,45 @@ async function generateEPGImpl(db: Db, config: AppConfig): Promise<EpgResult> {
 
     if (sources.length === 0) {
       const message = 'Egyik országhoz sem sikerült EPG-t letölteni';
-      setLastError(db, `EPG: ${message}`);
-      return { ok: false, countries: [], skippedCountries };
+      return failed(message, skippedCountries);
     }
 
     const outPath = path.join(config.dataDir, EPG_PATH);
     const settings = getSettings(db);
     const now = Date.now();
+    const window = {
+      start: now - settings.epgPastDays * 86400000,
+      end: now + settings.epgFutureDays * 86400000,
+    };
     const tempPath = `${outPath}.tmp`;
-    let result: MergeResult;
+    let data: Awaited<ReturnType<typeof mergeEpgs>>;
     try {
-      result = await mergeEpgs(sources, tempPath, allowedIds, {
-        start: now - settings.epgPastDays * 86400000,
-        end: now + settings.epgFutureDays * 86400000,
-      });
+      data = await mergeEpgs(sources, tempPath, allowedIds, window);
       fs.renameSync(tempPath, outPath);
     } catch (error) {
       fs.rmSync(tempPath, { force: true });
       throw error;
     }
-    saveInventory(db, result.inventory);
-    setLastSuccess(db, 'epg', new Date().toISOString());
-    logger.info(
-      `EPG kész: ${result.inventory.length} inventár-bejegyzés, ${result.bytesWritten} bájt`,
-    );
-    if (noEpgIds) {
-      const message =
-        'Egyik aktív csatornának sincs EPG ID beállítva - az epg.xml üres, de a tippeléshez szükséges EPG inventár frissült.';
-      setLastError(db, `EPG: ${message}`);
-      return { ok: false, countries: sources.map((s) => s.countryCode), skippedCountries };
+    const inventory = inventoryWithProgrammeCounts(data);
+    const statuses = channels.map((channel) => checkChannelEpg(channel, inventory));
+    const issues = statuses.filter((status) => status.state !== 'ok' && status.state !== 'ignored');
+    if (issues.length) {
+      warnings.push(`${issues.length} csatornánál hibás vagy hiányzó EPG ID, illetve hiányzó műsoradat található. Ellenőrizd a Szerkesztés oldalon.`);
     }
-    setLastError(
-      db,
-      skippedCountries.length
-        ? `EPG figyelmeztetés: ${skippedCountries.length} ország kimaradt`
-        : null,
+    for (const skipped of skippedCountries) warnings.push(`${skipped.code.toUpperCase()}: ${skipped.reason}`);
+    const countries = [...new Set(sources.map((source) => source.countryCode))];
+    replaceEpgInventoryForCountries(db, countries, inventory);
+    const ok = warnings.length === 0;
+    if (ok) setLastSuccess(db, 'epg', new Date().toISOString());
+    logger.info(
+      `EPG kész: ${inventory.length} inventár-bejegyzés, ${issues.length} problémás csatorna`,
     );
-    return { ok: true, countries: sources.map((s) => s.countryCode), skippedCountries };
+    setGenerationError(db, 'epg', ok ? null : `EPG figyelmeztetés: ${warnings.join(' · ')}`);
+    return { ok, countries, skippedCountries, issues, warnings };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error('EPG generálás hibája', { message });
-    setLastError(db, `EPG: ${message}`);
-    return { ok: false, countries: [], skippedCountries: [] };
+    return failed(message);
   }
 }
 
@@ -273,19 +265,9 @@ export async function generateAll(db: Db, config: AppConfig): Promise<GenerateSu
   try {
     const m3u = await generateM3UImpl(db, config);
     const epg = await generateEPGImpl(db, config);
-    setLastError(
-      db,
-      !m3u.ok && !epg.ok
-        ? 'Mindkét generálás hibával zárult'
-        : !m3u.ok
-          ? 'Az M3U generálás hibával zárult'
-          : !epg.ok
-            ? 'Az EPG generálás hibával zárult'
-            : null,
-    );
     return {
       m3u: { ok: m3u.ok, channelCount: m3u.channelCount, skipped: m3u.skipped },
-      epg: { ok: epg.ok, countries: epg.countries, skippedCountries: epg.skippedCountries },
+      epg,
       generatedAt,
     };
   } finally {

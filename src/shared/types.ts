@@ -83,6 +83,7 @@ export interface SelectedChannel {
   customName: string | null;
   
   epgId: string | null;
+  epgIgnored: boolean;
   
   logoOverride: string | null;
   
@@ -91,6 +92,29 @@ export interface SelectedChannel {
   lastValid: number | null;
   addedAt: string;
   sortOrder: number;
+  epgStatus?: EpgChannelStatus;
+}
+
+export interface EpgChannelStatus {
+  channelId: number;
+  name: string;
+  epgId: string | null;
+  state: 'ok' | 'ignored' | 'missing' | 'unconfigured' | 'unknown' | 'no_programmes';
+  candidates: string[];
+}
+
+export interface EpgGenerationResult {
+  ok: boolean;
+  countries: string[];
+  skippedCountries: { code: string; reason: string }[];
+  issues: EpgChannelStatus[];
+  warnings: string[];
+}
+
+export interface EpgAutoAssignResult {
+  updated: { channelId: number; name: string; previousId: string | null; epgId: string }[];
+  unresolved: EpgChannelStatus[];
+  unchanged: number;
 }
 
 
@@ -112,6 +136,12 @@ export interface CountryLoadChange {
   loadedAt: string;
   added: ChannelInfo[];
   removed: ChannelInfo[];
+}
+
+export interface CountryChanges {
+  lastLoadedAt: string | null;
+  channelCount: number;
+  changes: CountryLoadChange[];
 }
 
 
@@ -138,11 +168,7 @@ export interface GenerateSummary {
     channelCount: number;
     skipped: { name: string; url: string; reason: string }[];
   };
-  epg?: {
-    ok: boolean;
-    countries: string[];
-    skippedCountries: { code: string; reason: string }[];
-  };
+  epg?: EpgGenerationResult;
   generatedAt: string;
 }
 

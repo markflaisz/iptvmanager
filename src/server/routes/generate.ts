@@ -39,7 +39,7 @@ export function registerGenerateRoutes(app: FastifyInstance, deps: GenerateRoute
     }
     if (kinds.includes('epg')) {
       const epg = await generateEPG(db, config);
-      result.epg = { ok: epg.ok, countries: epg.countries, skippedCountries: epg.skippedCountries };
+      result.epg = epg;
     }
     return result;
   });

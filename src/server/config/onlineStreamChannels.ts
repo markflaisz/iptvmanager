@@ -19,5 +19,4 @@ export const ONLINE_STREAM_CHANNELS: OnlineStreamChannelConfig[] = [
   { name: 'Max4', type: 'player', url: 'https://onlinestream.live/max4/videoplayer/8714-1', tvgId: '341', tvgLogo: 'https://upload.wikimedia.org/wikipedia/commons/c/cd/Max4_logo.png', group: 'onlinestream.live' },
   { name: 'HírTV', type: 'player', url: 'https://onlinestream.live/hir-tv/videoplayer/4740-1', tvgId: 'HirTV.hu@SD', tvgLogo: 'https://i.imgur.com/xmIUDRN.png', group: 'onlinestream.live' },
   { name: 'Spektrum Home', type: 'player', url: 'https://onlinestream.live/spektrum-home/videoplayer/6589-1', tvgLogo: 'https://i.imgur.com/VaVi65F.png' },
-  { name: 'Kronehit TV', type: 'direct', url: 'http://bitcdn-kronehit.bitmovin.com/v2/hls/chunklist_b1628000.m3u8', tvgLogo: 'https://i.imgur.com/dQJQv1X.png', group: 'onlinestream.live' },
 ];

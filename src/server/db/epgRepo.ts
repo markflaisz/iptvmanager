@@ -7,15 +7,16 @@ export interface EpgInventoryEntry {
   country: string;
   displayName: string | null;
   icon: string | null;
+  programmeCount?: number | null;
 }
 
 export function replaceEpgInventory(db: Db, entries: EpgInventoryEntry[]): void {
   const tx = db.transaction((items: EpgInventoryEntry[]) => {
     db.prepare('DELETE FROM epg_inventory').run();
     const insert = db.prepare(
-      'INSERT INTO epg_inventory (id, country, display_name, icon) VALUES (?, ?, ?, ?)',
+      'INSERT INTO epg_inventory (id, country, display_name, icon, programme_count) VALUES (?, ?, ?, ?, ?)',
     );
-    for (const item of items) insert.run(item.id, item.country, item.displayName, item.icon);
+    for (const item of items) insert.run(item.id, item.country, item.displayName, item.icon, item.programmeCount ?? null);
   });
   tx(entries);
 }
@@ -33,15 +34,22 @@ export function replaceEpgInventoryForCountries(
       db.prepare(`DELETE FROM epg_inventory WHERE country IN (${placeholders})`).run(...normalizedCountries);
     }
     const insert = db.prepare(
-      `INSERT INTO epg_inventory (id, country, display_name, icon) VALUES (?, ?, ?, ?)
+      `INSERT INTO epg_inventory (id, country, display_name, icon, programme_count) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          country = excluded.country,
          display_name = excluded.display_name,
-         icon = excluded.icon`,
+         icon = excluded.icon,
+         programme_count = excluded.programme_count`,
     );
-    for (const item of entries) insert.run(item.id, item.country, item.displayName, item.icon);
+    for (const item of entries) insert.run(item.id, item.country, item.displayName, item.icon, item.programmeCount ?? null);
   });
   tx();
+}
+
+export function listEpgInventory(db: Db): EpgInventoryEntry[] {
+  return db.prepare(
+    'SELECT id, country, display_name AS displayName, icon, programme_count AS programmeCount FROM epg_inventory',
+  ).all() as EpgInventoryEntry[];
 }
 
 export function listEpgIds(db: Db): string[] {

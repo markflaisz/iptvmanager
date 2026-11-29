@@ -73,7 +73,7 @@ function countryNamesForCode(code: string): Set<string> {
   return names;
 }
 
-export async function fetchGuides(config: AppConfig, db: Db): Promise<EpgGuide[]> {
+export async function fetchGuides(config: AppConfig, db: Db, force = false): Promise<EpgGuide[]> {
   const cacheFile = cachePath(config.dataDir, 'open-epg-guides.json');
   const guideUrl = getSettings(db).epgGuideUrl || DEFAULT_SOURCE_URLS.epgGuideUrl;
   let staleGuides: EpgGuide[] | null = null;
@@ -84,7 +84,7 @@ export async function fetchGuides(config: AppConfig, db: Db): Promise<EpgGuide[]
         guides: EpgGuide[];
         guideUrl?: string;
       };
-      if (parsed.guideUrl === guideUrl && Date.now() - parsed.fetchedAt < config.guideCacheMaxAgeMs) {
+      if (!force && parsed.guideUrl === guideUrl && Date.now() - parsed.fetchedAt < config.guideCacheMaxAgeMs) {
         return parsed.guides;
       }
       if (parsed.guideUrl === guideUrl && Array.isArray(parsed.guides)) staleGuides = parsed.guides;
@@ -204,7 +204,7 @@ export async function cacheCountryEpg(
 ): Promise<CountryEpgCacheResult> {
   const upper = code.toUpperCase();
   try {
-    const guides = await fetchGuides(config, db);
+    const guides = await fetchGuides(config, db, true);
     const countryGuides = guideMap(guides, [upper]).get(upper) ?? [];
     if (countryGuides.length === 0) {
       return {
@@ -215,10 +215,13 @@ export async function cacheCountryEpg(
       };
     }
     const downloads = await Promise.all(countryGuides.map((guide) => downloadEpgForCountry(config, guide, true)));
-    const inventory = await collectEpgInventory(
+    const settings = getSettings(db);
+    const now = Date.now();
+    const data = await collectEpgData(
       downloads.map((download) => ({ countryCode: upper, filePath: download.filePath })),
+      { start: now - settings.epgPastDays * 86400000, end: now + settings.epgFutureDays * 86400000 },
     );
-    replaceEpgInventoryForCountries(db, [upper], inventory);
+    replaceEpgInventoryForCountries(db, [upper], inventoryWithProgrammeCounts(data));
     return { ok: true, fresh: downloads.every((dl) => dl.fresh), filePath: downloads[0]?.filePath ?? null, reason: null };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
@@ -242,8 +245,7 @@ const xmlParser = new XMLParser({
 });
 
 function parseChannelBlock(block: string): ChannelBlock {
-  const idMatch = /<channel\s+id="([^"]+)"/.exec(block);
-  const id = idMatch ? idMatch[1] : '';
+  const id = xmlAttribute(block, 'id') ?? '';
   let displayName: string | null = null;
   let icon: string | null = null;
   try {
@@ -277,6 +279,19 @@ interface MergeContext {
   allowedIds: Set<string>;
   windowStart: number;
   windowEnd: number;
+  programmeCounts: Map<string, number>;
+}
+
+function xmlAttribute(block: string, name: string): string | null {
+  const openingTag = block.slice(0, block.indexOf('>') + 1);
+  const match = new RegExp(`\\s${name}\\s*=\\s*(["'])(.*?)\\1`).exec(openingTag);
+  if (!match) return null;
+  return match[2].replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (entity, value: string) => {
+    const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+    if (named[value]) return named[value];
+    const code = value.startsWith('#x') ? Number.parseInt(value.slice(2), 16) : Number(value.slice(1));
+    return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+  });
 }
 
 function xmltvDate(value: string): number | null {
@@ -296,8 +311,7 @@ function xmltvDate(value: string): number | null {
 
 function handleBlock(block: string, type: 'channel' | 'programme', ctx: MergeContext): void {
   if (type === 'channel') {
-    const idMatch = /<channel\s+id="([^"]+)"/.exec(block);
-    const id = idMatch ? idMatch[1] : '';
+    const id = xmlAttribute(block, 'id') ?? '';
     if (!id) return;
     
     
@@ -312,25 +326,20 @@ function handleBlock(block: string, type: 'channel' | 'programme', ctx: MergeCon
         icon: parsed.icon,
       });
     }
-    if (!ctx.allowedIds.has(id)) return;
-    if (ctx.seenIds.has(id)) {
-      
-      return;
-    }
+    if (!ctx.allowedIds.has(id) || ctx.seenIds.has(id)) return;
     ctx.seenIds.add(id);
     ctx.out.write(`\n${block}`);
   } else {
-    
-    const channelMatch = /<programme[^>]*\schannel="([^"]+)"/.exec(block);
-    const channelId = channelMatch ? channelMatch[1] : '';
-    if (!channelId || !ctx.allowedIds.has(channelId)) return;
-    const start = /\bstart="([^"]+)"/.exec(block)?.[1];
-    const stop = /\b(?:stop|end)="([^"]+)"/.exec(block)?.[1];
+    const channelId = xmlAttribute(block, 'channel');
+    if (!channelId) return;
+    const start = xmlAttribute(block, 'start');
+    const stop = xmlAttribute(block, 'stop') ?? xmlAttribute(block, 'end');
     const parsedStart = start ? xmltvDate(start) : null;
     const parsedStop = stop ? xmltvDate(stop) : null;
     if (parsedStart !== null && parsedStart > ctx.windowEnd) return;
     if (parsedStop !== null && parsedStop < ctx.windowStart) return;
-    ctx.out.write(`\n${block}`);
+    ctx.programmeCounts.set(channelId, (ctx.programmeCounts.get(channelId) ?? 0) + 1);
+    if (ctx.allowedIds.has(channelId)) ctx.out.write(`\n${block}`);
   }
 }
 
@@ -424,6 +433,11 @@ async function copyCountryContent(filePath: string, ctx: MergeContext): Promise<
 export interface MergeResult {
   inventory: EpgInventoryEntry[];
   bytesWritten: number;
+  programmeCounts: Map<string, number>;
+}
+
+export function inventoryWithProgrammeCounts(data: Pick<MergeResult, 'inventory' | 'programmeCounts'>): EpgInventoryEntry[] {
+  return data.inventory.map((entry) => ({ ...entry, programmeCount: data.programmeCounts.get(entry.id) ?? 0 }));
 }
 
 
@@ -444,6 +458,7 @@ export async function mergeEpgs(
     allowedIds,
     windowStart: window?.start ?? Number.NEGATIVE_INFINITY,
     windowEnd: window?.end ?? Number.POSITIVE_INFINITY,
+    programmeCounts: new Map(),
   };
 
   out.write(
@@ -464,13 +479,20 @@ export async function mergeEpgs(
   logger.info(`EPG egyesítés kész: ${bytesWritten} bájt`, {
     countries: sources.map((s) => s.countryCode),
   });
-  return { inventory: ctx.inventory, bytesWritten };
+  return { inventory: ctx.inventory, bytesWritten, programmeCounts: ctx.programmeCounts };
 }
 
 
 export async function collectEpgInventory(
   sources: { countryCode: string; filePath: string }[],
 ): Promise<EpgInventoryEntry[]> {
+  return (await collectEpgData(sources)).inventory;
+}
+
+export async function collectEpgData(
+  sources: { countryCode: string; filePath: string }[],
+  window?: { start: number; end: number },
+): Promise<Pick<MergeResult, 'inventory' | 'programmeCounts'>> {
   const ctx: MergeContext = {
     out: { write: () => undefined },
     seenIds: new Set(),
@@ -478,14 +500,15 @@ export async function collectEpgInventory(
     inventory: [],
     countryCode: '',
     allowedIds: new Set(),
-    windowStart: Number.NEGATIVE_INFINITY,
-    windowEnd: Number.POSITIVE_INFINITY,
+    windowStart: window?.start ?? Number.NEGATIVE_INFINITY,
+    windowEnd: window?.end ?? Number.POSITIVE_INFINITY,
+    programmeCounts: new Map(),
   };
   for (const src of sources) {
     ctx.countryCode = src.countryCode.toUpperCase();
     await copyCountryContent(src.filePath, ctx);
   }
-  return ctx.inventory;
+  return { inventory: ctx.inventory, programmeCounts: ctx.programmeCounts };
 }
 
 

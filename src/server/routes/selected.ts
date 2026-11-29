@@ -2,7 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import type { Db } from '../db/database';
 import type { AppConfig } from '../config';
 import { listSelected, addSelected, updateSelected, removeSelected, reorderSelected } from '../db/channelsRepo';
-import { epgIdExists } from '../db/epgRepo';
+import { epgIdExists, listEpgInventory } from '../db/epgRepo';
+import { checkChannelEpg, autoAssignEpgIds } from '../services/epgResolution';
+import { isAnyGenerationRunning } from '../services/generator';
 import { refreshSelectedStreams } from '../services/maintenance';
 import type { ChannelInfo, SelectedChannel, SelectedRefreshResult } from '../../shared/types';
 
@@ -15,7 +17,21 @@ export function registerSelectedRoutes(app: FastifyInstance, deps: SelectedRoute
   const { config, db } = deps;
 
   app.get('/api/selected', async (): Promise<SelectedChannel[]> => {
-    return listSelected(db, false);
+    const inventory = listEpgInventory(db);
+    return listSelected(db, false).map((channel) => ({
+      ...channel,
+      epgStatus: checkChannelEpg(channel, inventory),
+    }));
+  });
+
+  app.post('/api/selected/auto-epg', async (_request, reply) => {
+    if (isAnyGenerationRunning()) {
+      return reply.code(409).send({ message: 'Várd meg a folyamatban lévő generálást.' });
+    }
+    if (!listEpgInventory(db).length) {
+      return reply.code(409).send({ message: 'Előbb generálj EPG-t a friss azonosítók letöltéséhez.' });
+    }
+    return autoAssignEpgIds(db);
   });
 
   app.post('/api/selected', async (request, reply) => {
@@ -43,8 +59,13 @@ export function registerSelectedRoutes(app: FastifyInstance, deps: SelectedRoute
       url?: string;
       customName?: string | null;
       epgId?: string | null;
+      epgIgnored?: boolean;
       logoOverride?: string | null;
     };
+
+    if (patch.epgIgnored !== undefined && typeof patch.epgIgnored !== 'boolean') {
+      return reply.code(400).send({ message: 'Az EPG mellőzésének értéke csak igaz vagy hamis lehet.' });
+    }
 
     if (patch.url !== undefined) {
       patch.url = patch.url.trim();
@@ -75,6 +96,7 @@ export function registerSelectedRoutes(app: FastifyInstance, deps: SelectedRoute
         url: patch.url,
         customName: patch.customName !== undefined ? patch.customName : undefined,
         epgId: patch.epgId !== undefined ? (patch.epgId?.trim() || null) : undefined,
+        epgIgnored: patch.epgIgnored,
         logoOverride:
           patch.logoOverride !== undefined ? (patch.logoOverride?.trim() || null) : undefined,
       });

@@ -53,7 +53,10 @@ export async function recoverInactiveStreams(db: Db, config: AppConfig): Promise
     list.push(channel);
     byCountry.set(channel.country, list);
   }
-  const countries = byCountry.keys();
+  // Scheduled M3U generation must refresh the source lists even when every
+  // selected stream is active; otherwise the channel page and change log age forever.
+  const countries = new Set(selected.filter((channel) => !channel.sourceKey.startsWith('online-stream:'))
+    .map((channel) => channel.country));
   for (const country of countries) {
     let playlist;
     try {

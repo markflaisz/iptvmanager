@@ -1,11 +1,12 @@
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import { useEffect, useState } from 'react';
-import { Settings, Tv, PencilLine, TvMinimalPlay, Server, RefreshCw, AlertTriangle } from 'lucide-react';
+import { Settings, Tv, PencilLine, TvMinimalPlay, Server, RefreshCw, AlertTriangle, Activity } from 'lucide-react';
 import { api, formatDate } from './api';
 import type { GenStatus } from '../shared/types';
 import SettingsPage from './pages/SettingsPage';
 import ChannelsPage from './pages/ChannelsPage';
 import EditPage from './pages/EditPage';
+import ChangesPage from './pages/ChangesPage';
 
 function Layout({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<GenStatus | null>(null);
@@ -55,6 +56,9 @@ function Layout({ children }: { children: React.ReactNode }) {
             <NavLink to="/edit" className={({ isActive }) => (isActive ? 'active' : '')}>
               <PencilLine /> Szerkesztés
             </NavLink>
+            <NavLink to="/changes" className={({ isActive }) => (isActive ? 'active' : '')}>
+              <Activity /> Változások
+            </NavLink>
           </nav>
         </div>
       </header>
@@ -101,6 +105,7 @@ export default function App() {
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/channels" element={<ChannelsPage />} />
         <Route path="/edit" element={<EditPage />} />
+        <Route path="/changes" element={<ChangesPage />} />
         <Route path="*" element={<Navigate to="/settings" replace />} />
       </Routes>
     </Layout>

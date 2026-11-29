@@ -68,6 +68,12 @@ export function setLastError(db: Db, message: string | null): void {
   setSetting(db, 'last_error_at', message ? new Date().toISOString() : '');
 }
 
+export function setGenerationError(db: Db, kind: 'm3u' | 'epg', message: string | null): void {
+  setSetting(db, `generation_error_${kind}`, message ?? '');
+  const messages = ['m3u', 'epg'].map((key) => getSetting(db, `generation_error_${key}`)).filter(Boolean);
+  setLastError(db, messages.length ? messages.join(' · ') : null);
+}
+
 export function getLastError(db: Db): { message: string | null; at: string | null } {
   const message = getSetting(db, 'last_error') || null;
   const at = getSetting(db, 'last_error_at') || null;

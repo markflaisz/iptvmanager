@@ -5,11 +5,13 @@ import type {
   ChannelInfo,
   CountryLoadResult,
   CountryLoadChange,
+  CountryChanges,
   LoadJobStatus,
   SelectedChannel,
   EpgIdSuggestion,
   GenerateSummary,
   SelectedRefreshResult,
+  EpgAutoAssignResult,
 } from '../shared/types';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -47,6 +49,9 @@ export const api = {
     request<{ ok: boolean; message: string }>('/api/restart', { method: 'POST' }),
 
   countries: () => request<Country[]>('/api/countries'),
+  selectedCountries: () => request<{ countries: string[]; initialized: boolean }>('/api/selected-countries'),
+  saveSelectedCountries: (countries: string[]) =>
+    request<string[]>('/api/selected-countries', { method: 'PUT', body: JSON.stringify({ countries }) }),
   onlineStreamChannels: () => request<{ channels: ChannelInfo[]; loadedAt: string | null }>('/api/online-stream/channels'),
   loadOnlineStream: () => request<{ channels: ChannelInfo[]; loadedAt: string }>('/api/online-stream/load', { method: 'POST' }),
 
@@ -58,6 +63,7 @@ export const api = {
   loadStatus: (code: string) => request<LoadJobStatus>(`/api/countries/${code}/load/status`),
   loadResult: (code: string) => request<CountryLoadResult>(`/api/countries/${code}/load/result`),
   loadChanges: (code: string) => request<CountryLoadChange[]>(`/api/countries/${code}/load/changes`),
+  countryChanges: (code: string) => request<CountryChanges>(`/api/countries/${code}/changes`),
   knownChannels: (code: string) => request<ChannelInfo[]>(`/api/countries/${code}/known-channels`),
 
   selected: () => request<SelectedChannel[]>('/api/selected'),
@@ -65,7 +71,7 @@ export const api = {
     request<SelectedChannel>('/api/selected', { method: 'POST', body: JSON.stringify(ch) }),
   updateSelected: (
     id: number,
-    patch: { url?: string; customName?: string | null; epgId?: string | null; logoOverride?: string | null },
+    patch: { url?: string; customName?: string | null; epgId?: string | null; epgIgnored?: boolean; logoOverride?: string | null },
   ) => request<SelectedChannel>(`/api/selected/${id}`, { method: 'PUT', body: JSON.stringify(patch) }),
   removeSelected: (id: number) =>
     request<{ ok: boolean }>(`/api/selected/${id}`, { method: 'DELETE' }),
@@ -76,6 +82,8 @@ export const api = {
     }),
   refreshSelected: () =>
     request<SelectedRefreshResult>('/api/selected/refresh', { method: 'POST' }),
+  autoAssignEpgIds: () =>
+    request<EpgAutoAssignResult>('/api/selected/auto-epg', { method: 'POST' }),
 
   epgSuggestions: (q: string, country?: string, limit = 6) => {
     const params = new URLSearchParams({ q, limit: String(limit) });

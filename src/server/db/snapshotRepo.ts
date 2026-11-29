@@ -1,5 +1,5 @@
 import type { Db } from './database';
-import type { ChannelInfo, CountryLoadChange } from '../../shared/types';
+import type { ChannelInfo, CountryLoadChange, CountryChanges } from '../../shared/types';
 
 
 
@@ -61,4 +61,15 @@ export function getSnapshotChanges(db: Db, country: string): CountryLoadChange[]
     added: JSON.parse(row.added_json) as ChannelInfo[],
     removed: JSON.parse(row.removed_json) as ChannelInfo[],
   }));
+}
+
+export function getCountryChanges(db: Db, country: string): CountryChanges {
+  const snapshot = db.prepare(
+    'SELECT loaded_at, json_array_length(channels_json) AS channel_count FROM country_snapshots WHERE country = ?',
+  ).get(country) as { loaded_at: string; channel_count: number } | undefined;
+  return {
+    lastLoadedAt: snapshot?.loaded_at ?? null,
+    channelCount: snapshot?.channel_count ?? 0,
+    changes: getSnapshotChanges(db, country),
+  };
 }

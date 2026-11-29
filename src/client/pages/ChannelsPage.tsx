@@ -3,6 +3,7 @@ import { Globe, Flag, Search, Plus, X } from 'lucide-react';
 import { api } from '../api';
 import type { ChannelInfo, Country, CountryLoadResult, LoadJobStatus } from '../../shared/types';
 import CountryPanel from '../components/CountryPanel';
+import { clearLegacySelectedCountries, readLegacySelectedCountries } from '../countrySelection';
 
 export interface CountryState {
   loading: boolean;
@@ -31,21 +32,11 @@ function CountryFlag({ code, emoji, size = 20 }: { code: string; emoji?: string;
 
 const keyOf = (country: string, sourceKey: string) => `${country}:${sourceKey}`;
 const CHANNELS_CACHE_KEY = 'iptv-manager:channels-page-state';
-const SELECTED_COUNTRIES_KEY = 'iptv-manager:selected-countries';
-
-function readSelectedCountries(): Set<string> {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SELECTED_COUNTRIES_KEY) ?? '[]') as unknown;
-    return new Set(Array.isArray(saved) ? saved.filter((code): code is string => typeof code === 'string' && /^[a-z0-9_-]{2,10}$/i.test(code)) : []);
-  } catch {
-    return new Set();
-  }
-}
 
 export default function ChannelsPage() {
   const [countries, setCountries] = useState<Country[]>([]);
   const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState<Set<string>>(readSelectedCountries);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [selectedMap, setSelectedMap] = useState<Record<string, number>>({});
   const [active, setActive] = useState<string | null>(null);
   const [showCountryPicker, setShowCountryPicker] = useState(false);
@@ -56,11 +47,8 @@ export default function ChannelsPage() {
   const [byCode, setByCode] = useState<Record<string, CountryState>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const pollTimers = useRef<Record<string, number>>({});
+  const countrySaveQueue = useRef<Promise<unknown>>(Promise.resolve());
   const restoredCache = useRef(false);
-
-  useEffect(() => {
-    setActive((current) => current ?? [...selected][0] ?? null);
-  }, []);
 
   useEffect(() => {
     try {
@@ -75,18 +63,24 @@ export default function ChannelsPage() {
       
     }
     restoredCache.current = true;
-    api
-      .countries()
-      .then(setCountries)
-      .catch((e) => setNotice(e instanceof Error ? e.message : String(e)));
-    api
-      .selected()
-      .then((list) => {
+    void Promise.all([api.countries(), api.selectedCountries(), api.selected()])
+      .then(async ([countryList, preference, list]) => {
+        let selectedCodes = preference.countries;
+        if (!preference.initialized) {
+          const legacyCodes = readLegacySelectedCountries();
+          if (legacyCodes.length > 0) {
+            selectedCodes = await api.saveSelectedCountries(legacyCodes);
+          }
+        }
+        clearLegacySelectedCountries();
+        setCountries(countryList);
+        setSelected(new Set(selectedCodes));
+        setActive(selectedCodes[0] ?? null);
         const m: Record<string, number> = {};
         for (const s of list) m[keyOf(s.country, s.sourceKey)] = s.id;
         setSelectedMap(m);
       })
-      .catch(() => {});
+      .catch((e) => setNotice(e instanceof Error ? e.message : String(e)));
   }, []);
 
   useEffect(() => {
@@ -106,14 +100,6 @@ export default function ChannelsPage() {
       
     }
   }, [byCode]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(SELECTED_COUNTRIES_KEY, JSON.stringify([...selected]));
-    } catch {
-      
-    }
-  }, [selected]);
 
   const filtered = countries.filter(
     (c) => !selected.has(c.code) && (
@@ -185,28 +171,41 @@ export default function ChannelsPage() {
   useEffect(() => {
     if (source !== 'default' || !active || !selected.has(active)) return;
     let cancelled = false;
-    void api.loadResult(active)
+    const refresh = (initial = false) => {
+      if (pollTimers.current[active]) return;
+      void api.loadResult(active)
       .then((result) => {
-        if (cancelled) return;
+        if (cancelled || pollTimers.current[active]) return;
         setByCode((prev) => ({
           ...prev,
           [active]: { loading: false, job: null, result, error: null },
         }));
       })
       .catch(() => {
-        if (!cancelled) void startLoad(active, false);
+        if (!cancelled && initial && !pollTimers.current[active]) void startLoad(active, false);
       });
-    return () => { cancelled = true; };
+    };
+    const onFocus = () => refresh();
+    refresh(true);
+    const timer = window.setInterval(() => refresh(), 30_000);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [active, selected, source, startLoad]);
 
   const toggleCountry = (code: string) => {
-    const isSelecting = !selected.has(code);
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (isSelecting) next.add(code);
-      else next.delete(code);
-      return next;
-    });
+    const next = new Set(selected);
+    const isSelecting = !next.has(code);
+    if (isSelecting) next.add(code);
+    else next.delete(code);
+    setSelected(next);
+    countrySaveQueue.current = countrySaveQueue.current
+      .catch(() => undefined)
+      .then(() => api.saveSelectedCountries([...next]))
+      .catch((e) => setNotice(e instanceof Error ? e.message : String(e)));
 
     if (isSelecting) {
       setActive(code);
@@ -258,42 +257,59 @@ export default function ChannelsPage() {
         </div>
       )}
 
-      <section className="card">
-        <h2><Globe size={17} /> Csatornaforrás</h2>
-        <div className="row">
-          <label><input type="radio" checked={source === 'default'} onChange={() => { setSource('default'); setActive([...selected][0] ?? null); }} /> Alapértelmezett forrás</label>
-          <label><input type="radio" checked={source === 'online'} onChange={() => { setSource('online'); setActive(null); }} /> onlinestream.live</label>
+      <section className="card channels-config">
+        <div className={`channels-config-layout${source === 'online' ? ' online' : ''}`}>
+          <div className="channel-source-options">
+            <h2><Globe size={17} /> Csatornaforrás</h2>
+            <label><input type="radio" checked={source === 'default'} onChange={() => { setSource('default'); setActive([...selected][0] ?? null); }} /> Alapértelmezett forrás</label>
+            <label><input type="radio" checked={source === 'online'} onChange={() => { setSource('online'); setActive(null); }} /> onlinestream.live</label>
+          </div>
+
+          {source === 'default' && <div className="selected-countries-panel">
+            <div className="selected-countries-heading">
+              <h2><Flag size={17} /> Kiválasztott országok <span className="hint">{selected.size}</span></h2>
+              <button className="btn-primary" onClick={() => setShowCountryPicker((open) => !open)}>
+                {showCountryPicker ? <X size={15} /> : <Plus size={15} />} {showCountryPicker ? 'Bezárás' : 'Ország hozzáadása'}
+              </button>
+            </div>
+            {selected.size > 0 ? <div className="chips">
+              {[...selected].sort().map((code) => {
+                const country = countries.find((item) => item.code === code);
+                const name = country?.name ?? code.toUpperCase();
+                return (
+                  <span key={code} className={`chip country-selection${active === code ? ' on' : ''}`}>
+                    <button className="country-selection-name" onClick={() => setActive(code)}>
+                      <CountryFlag code={code} emoji={country?.flag} /> {name}
+                    </button>
+                    <button className="country-selection-remove" aria-label={`${name} eltávolítása`} title="Ország eltávolítása" onClick={() => toggleCountry(code)}><X size={14} /></button>
+                  </span>
+                );
+              })}
+            </div> : <p className="hint">Válassz országot az elérhető csatornák betöltéséhez.</p>}
+            {showCountryPicker && <div className="country-picker">
+              <div className="row">
+                <div className="search-wrap">
+                  <Search size={15} />
+                  <input
+                    placeholder="Keresés ország szerint…"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="country-list">
+                {filtered.map((c) => (
+                  <label key={c.code} className="country-chip">
+                    <input type="checkbox" checked={false} onChange={() => toggleCountry(c.code)} />
+                    {c.flag && <CountryFlag code={c.code} emoji={c.flag} />} {c.name} ({c.code.toUpperCase()})
+                  </label>
+                ))}
+                {filtered.length === 0 && <p className="hint">Nincs hozzáadható ország a keresésnek megfelelően.</p>}
+              </div>
+            </div>}
+          </div>}
         </div>
       </section>
-
-      {source === 'default' && <section className="card">
-        <h2><Globe size={17} /> Országok</h2>
-        <p className="hint">{selected.size} ország kiválasztva</p>
-        <button className="btn-primary" onClick={() => setShowCountryPicker((open) => !open)}>
-          <Plus size={15} /> {showCountryPicker ? 'Országlista bezárása' : 'Ország hozzáadása'}
-        </button>
-        {showCountryPicker && <div className="country-picker">
-          <div className="row">
-            <div className="search-wrap">
-              <Search size={15} />
-              <input
-                placeholder="Keresés ország szerint…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </div>
-          </div>
-          <div className="country-list">
-            {filtered.map((c) => (
-              <label key={c.code} className="country-chip">
-                <input type="checkbox" checked={false} onChange={() => toggleCountry(c.code)} />
-                {c.flag && <CountryFlag code={c.code} emoji={c.flag} />} {c.name} ({c.code.toUpperCase()})
-              </label>
-            ))}
-            {filtered.length === 0 && <p className="hint">Nincs hozzáadható ország a keresésnek megfelelően.</p>}
-          </div>
-        </div>}
-      </section>}
 
       {source === 'online' && <section className="card">
         <h2>onlinestream.live csatornák</h2>
@@ -319,29 +335,6 @@ export default function ChannelsPage() {
           ))}
         </div>
       </section>}
-
-      {source === 'default' && selected.size > 0 && (
-        <section className="card">
-          <h2><Flag size={17} /> Kiválasztott országok</h2>
-          <div className="chips">
-            {[...selected].sort().map((code) => {
-              const name = countries.find((c) => c.code === code)?.name ?? code.toUpperCase();
-              return (
-                <span key={code} className={`chip country-selection${active === code ? ' on' : ''}`}>
-                  <button className="country-selection-name" onClick={() => setActive(code)}>
-                    <CountryFlag code={code} emoji={countries.find((c) => c.code === code)?.flag} /> {name}
-                  </button>
-                  <button className="country-selection-remove" aria-label={`${name} eltávolítása`} title="Ország eltávolítása" onClick={() => toggleCountry(code)}><X size={14} /></button>
-                </span>
-              );
-            })}
-          </div>
-          <p className="hint">
-            Az ország kiválasztásakor a csatornalista automatikusan betöltődik. A kiválasztott országok
-            a Csatornák oldal újbóli megnyitásakor is megmaradnak.
-          </p>
-        </section>
-      )}
 
       {active && (
         <CountryPanel

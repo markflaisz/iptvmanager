@@ -17,6 +17,7 @@ interface SelectedRow {
   vlc_opts: string;
   custom_name: string | null;
   epg_id: string | null;
+  epg_ignored: number;
   logo_override: string | null;
   active: number;
   last_validated: string | null;
@@ -46,6 +47,7 @@ function mapRow(row: SelectedRow): SelectedChannel {
     vlcOpts,
     customName: row.custom_name,
     epgId: row.epg_id,
+    epgIgnored: row.epg_ignored === 1,
     logoOverride: row.logo_override,
     active: row.active,
     lastValidated: row.last_validated,
@@ -56,7 +58,7 @@ function mapRow(row: SelectedRow): SelectedChannel {
 }
 
 const SELECT_COLUMNS = `id, country, source_key, tvg_id, name, logo, url, group_title,
-  user_agent, referrer, vlc_opts, custom_name, epg_id, logo_override,
+  user_agent, referrer, vlc_opts, custom_name, epg_id, epg_ignored, logo_override,
   active, last_validated, last_valid, sort_order, added_at`;
 
 export function listSelected(db: Db, onlyActive = false): SelectedChannel[] {
@@ -125,6 +127,7 @@ export interface UpdateSelectedPatch {
   url?: string;
   customName?: string | null;
   epgId?: string | null;
+  epgIgnored?: boolean;
   logoOverride?: string | null;
   active?: number;
   lastValidated?: string | null;
@@ -136,13 +139,14 @@ export function updateSelected(db: Db, id: number, patch: UpdateSelectedPatch): 
   if (!current) throw new Error(`A(z) ${id} azonosítójú csatorna nem létezik`);
   db.prepare(
     `UPDATE selected_channels SET
-       url = ?, custom_name = ?, epg_id = ?, logo_override = ?, active = ?,
+       url = ?, custom_name = ?, epg_id = ?, epg_ignored = ?, logo_override = ?, active = ?,
        last_validated = ?, last_valid = ?
      WHERE id = ?`,
   ).run(
     patch.url !== undefined ? patch.url : current.url,
     patch.customName !== undefined ? patch.customName : current.customName,
     patch.epgId !== undefined ? patch.epgId : current.epgId,
+    (patch.epgIgnored !== undefined ? patch.epgIgnored : current.epgIgnored) ? 1 : 0,
     patch.logoOverride !== undefined ? patch.logoOverride : current.logoOverride,
     patch.active !== undefined ? patch.active : current.active,
     patch.lastValidated !== undefined
